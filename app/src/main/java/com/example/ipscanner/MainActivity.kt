@@ -7,6 +7,7 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.util.Size
 import android.widget.ArrayAdapter
+import android.widget.EditText
 import android.widget.Button
 import android.widget.ListView
 import android.widget.TextView
@@ -66,6 +67,7 @@ class MainActivity : AppCompatActivity() {
         previewView = findViewById(R.id.previewView)
         previewView.scaleType = PreviewView.ScaleType.FIT_CENTER
         overlay = findViewById(R.id.overlay)
+        overlay.onTap = { ip -> toggleChecked(ip) }
         countText = findViewById(R.id.countText)
         lastText = findViewById(R.id.lastText)
         executor = Executors.newSingleThreadExecutor()
@@ -75,6 +77,7 @@ class MainActivity : AppCompatActivity() {
 
         findViewById<Button>(R.id.btnList).setOnClickListener { showList() }
         findViewById<Button>(R.id.btnShare).setOnClickListener { shareList() }
+        findViewById<Button>(R.id.btnImport).setOnClickListener { showImport() }
         findViewById<Button>(R.id.btnReset).setOnClickListener { confirmReset() }
 
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
@@ -182,7 +185,7 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                 }
-                boxes.add(OverlayView.Box(rect, state))
+                boxes.add(OverlayView.Box(rect, state, ip, checked.contains(ip)))
             }
         }
 
@@ -260,6 +263,72 @@ class MainActivity : AppCompatActivity() {
         }
 
         dialog.show()
+    }
+
+    // Kamera görüntüsünde satıra dokununca kontrol edildi / edilmedi geçişi
+    private fun toggleChecked(ip: String) {
+        if (!seen.contains(ip)) return
+        val nowChecked: Boolean
+        if (checked.contains(ip)) {
+            checked.remove(ip)
+            nowChecked = false
+        } else {
+            checked.add(ip)
+            nowChecked = true
+        }
+        saveChecked()
+        updateCount()
+        val msg = if (nowChecked) "Kontrol edildi: $ip" else "İşaret kaldırıldı: $ip"
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+    }
+
+    // Daha önce paylaşılan listeyi yapıştırarak içe aktar
+    private fun showImport() {
+        val input = EditText(this)
+        input.hint = "Paylaştığınız listeyi buraya yapıştırın"
+        input.minLines = 6
+        input.gravity = android.view.Gravity.TOP or android.view.Gravity.START
+        input.inputType = android.text.InputType.TYPE_CLASS_TEXT or
+            android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
+        AlertDialog.Builder(this)
+            .setTitle("Listeyi içe aktar")
+            .setView(input)
+            .setPositiveButton("Aktar") { _, _ -> importText(input.text.toString()) }
+            .setNegativeButton("Vazgeç", null)
+            .show()
+    }
+
+    private fun importText(text: String) {
+        val ipRegex = Regex("""^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$""")
+        var added = 0
+        var dup = 0
+        var marked = 0
+        for (raw in text.lines()) {
+            val parts = raw.split(",", ";", "\t")
+            val ip = parts[0].trim()
+            val m = ipRegex.matchEntire(ip) ?: continue
+            val ok = m.groupValues.drop(1).all { p ->
+                val v = p.toIntOrNull()
+                v != null && v <= 255 && !(p.length > 1 && p.startsWith("0"))
+            }
+            if (!ok) continue
+            if (seen.add(ip)) added++ else dup++
+            if (parts.size > 1 && parts[1].trim().lowercase() == "evet") {
+                if (checked.add(ip)) marked++
+            }
+        }
+        if (added + dup == 0) {
+            Toast.makeText(this, "Geçerli IP bulunamadı", Toast.LENGTH_LONG).show()
+            return
+        }
+        saveSeen()
+        saveChecked()
+        updateCount()
+        Toast.makeText(
+            this,
+            "$added yeni IP eklendi, $dup zaten vardı, $marked kontrol işareti alındı",
+            Toast.LENGTH_LONG
+        ).show()
     }
 
     private fun shareList() {
