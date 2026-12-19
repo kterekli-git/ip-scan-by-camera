@@ -3,9 +3,11 @@ package com.example.ipscanner
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Rect
 import android.os.Bundle
 import android.os.SystemClock
 import android.util.Size
+import android.view.WindowManager
 import android.widget.ArrayAdapter
 import android.widget.EditText
 import android.widget.Button
@@ -29,6 +31,7 @@ import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.Text
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import kotlin.math.hypot
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
@@ -51,6 +54,22 @@ class MainActivity : AppCompatActivity() {
     // Yakın zamanda eklenen IP'ler (kırmızı vurgu için), seans içinde tutulur
     private val recentNew = HashMap<String, Long>()
 
+    // Kutuların yanıp sönmesini önleyen izleme: okuma boşluklarında kutu kısa süre tutulur
+    private class Track(
+        val ip: String,
+        var l: Float, var t: Float, var r: Float, var b: Float,
+        var lastSeen: Long
+    )
+    private class Det(val ip: String, val rect: Rect)
+
+    private val tracks = ArrayList<Track>()
+    private val holdMs = 700L              // okunmayan satırın kutusu bu kadar kalır
+    private val smooth = 0.6f              // konum yumuşatma (1 = yumuşatma yok)
+    private val pendingTime = HashMap<String, Long>()
+    private val pendingWindowMs = 1500L    // aday IP'nin onay penceresi
+    private val minFrameGapMs = 100L       // pil/ısınma için kare aralığı
+    private var lastAnalysisAt = 0L
+
     private val confirmFrames = 2
     private val highlightMs = 5 * 60 * 1000L   // yeni IP 5 dakika boyunca belirgin kalır
 
@@ -63,6 +82,8 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
+        // Uygulama açıkken ekran kararmasın / kapanmasın
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         previewView = findViewById(R.id.previewView)
         previewView.scaleType = PreviewView.ScaleType.FIT_CENTER
@@ -133,6 +154,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun analyze(proxy: ImageProxy) {
+        val nowMs = SystemClock.elapsedRealtime()
+        if (nowMs - lastAnalysisAt < minFrameGapMs) {
+            proxy.close()
+            return
+        }
+        lastAnalysisAt = nowMs
         val media = proxy.image
         if (media == null) {
             proxy.close()
@@ -152,45 +179,95 @@ class MainActivity : AppCompatActivity() {
     private fun handleResult(text: Text, w: Int, h: Int) {
         val now = SystemClock.elapsedRealtime()
         recentNew.entries.removeAll { now - it.value > highlightMs }
+        pendingTime.entries.removeAll { now - it.value > pendingWindowMs }
+        pending.keys.retainAll(pendingTime.keys)
 
-        val frameStates = HashMap<String, OverlayView.State>()
-        val boxes = ArrayList<OverlayView.Box>()
-        var added = false
-
+        // 1) Bu karedeki tespitler
+        val dets = ArrayList<Det>()
         for (block in text.textBlocks) {
             for (line in block.lines) {
                 val rect = line.boundingBox ?: continue
                 // Kadraj üst/alt kenarında yarım kalan satırları yok say
                 if (rect.top <= h * 0.01 || rect.bottom >= h * 0.99) continue
-
                 val ip = IpExtractor.extract(line.text) ?: continue
-
-                val state = frameStates.getOrPut(ip) {
-                    when {
-                        recentNew.containsKey(ip) -> OverlayView.State.NEW
-                        seen.contains(ip) -> OverlayView.State.KNOWN
-                        else -> {
-                            val c = (pending[ip] ?: 0) + 1
-                            if (c >= confirmFrames) {
-                                pending.remove(ip)
-                                seen.add(ip)
-                                recentNew[ip] = now
-                                added = true
-                                lastText.text = "Yeni: $ip"
-                                OverlayView.State.NEW
-                            } else {
-                                pending[ip] = c
-                                OverlayView.State.PENDING
-                            }
-                        }
-                    }
-                }
-                boxes.add(OverlayView.Box(rect, state, ip, checked.contains(ip)))
+                dets.add(Det(ip, rect))
             }
         }
 
-        // Bu karede görülmeyen adayları temizle (ardışık okuma şartı)
-        pending.keys.retainAll(frameStates.keys)
+        // 2) Her benzersiz IP için kare başına bir kez onay sayacı
+        val pendingShown = HashSet<String>()
+        var added = false
+        for (ip in dets.map { it.ip }.toSet()) {
+            if (seen.contains(ip)) continue
+            val c = (pending[ip] ?: 0) + 1
+            pendingTime[ip] = now
+            if (c >= confirmFrames) {
+                pending.remove(ip)
+                pendingTime.remove(ip)
+                seen.add(ip)
+                recentNew[ip] = now
+                added = true
+                lastText.text = "Yeni: $ip"
+            } else {
+                pending[ip] = c
+                pendingShown.add(ip)
+            }
+        }
+
+        // 3) İzleri güncelle: aynı IP'nin en yakın izine eşle, konumu yumuşat
+        val matched = HashSet<Track>()
+        for (d in dets) {
+            if (!seen.contains(d.ip)) continue
+            val rh = d.rect.height().toFloat()
+            val cx = d.rect.exactCenterX()
+            val cy = d.rect.exactCenterY()
+            var best: Track? = null
+            var bestDist = Float.MAX_VALUE
+            for (tr in tracks) {
+                if (tr.ip != d.ip || matched.contains(tr)) continue
+                val dist = hypot((tr.l + tr.r) / 2f - cx, (tr.t + tr.b) / 2f - cy)
+                if (dist < bestDist) {
+                    bestDist = dist
+                    best = tr
+                }
+            }
+            if (best != null && bestDist <= rh * 1.5f) {
+                best.l += (d.rect.left - best.l) * smooth
+                best.t += (d.rect.top - best.t) * smooth
+                best.r += (d.rect.right - best.r) * smooth
+                best.b += (d.rect.bottom - best.b) * smooth
+                best.lastSeen = now
+                matched.add(best)
+            } else {
+                val tr = Track(
+                    d.ip,
+                    d.rect.left.toFloat(), d.rect.top.toFloat(),
+                    d.rect.right.toFloat(), d.rect.bottom.toFloat(),
+                    now
+                )
+                tracks.add(tr)
+                matched.add(tr)
+            }
+        }
+        tracks.removeAll { now - it.lastSeen > holdMs || !seen.contains(it.ip) }
+
+        // 4) Çizilecek kutular
+        val boxes = ArrayList<OverlayView.Box>()
+        for (tr in tracks) {
+            val st = if (recentNew.containsKey(tr.ip)) OverlayView.State.NEW
+            else OverlayView.State.KNOWN
+            boxes.add(
+                OverlayView.Box(
+                    Rect(tr.l.toInt(), tr.t.toInt(), tr.r.toInt(), tr.b.toInt()),
+                    st, tr.ip, checked.contains(tr.ip)
+                )
+            )
+        }
+        for (d in dets) {
+            if (pendingShown.contains(d.ip)) {
+                boxes.add(OverlayView.Box(d.rect, OverlayView.State.PENDING, d.ip, false))
+            }
+        }
 
         overlay.setData(boxes, w, h)
         if (added) {
@@ -352,7 +429,7 @@ class MainActivity : AppCompatActivity() {
             .setTitle("Listeyi sıfırla?")
             .setMessage("Kayıtlı ${seen.size} IP ve kontrol işaretleri silinecek.")
             .setPositiveButton("Sıfırla") { _, _ ->
-                seen.clear(); checked.clear(); pending.clear(); recentNew.clear()
+                seen.clear(); checked.clear(); pending.clear(); pendingTime.clear(); recentNew.clear(); tracks.clear()
                 saveSeen(); saveChecked(); updateCount()
                 lastText.text = "Liste sıfırlandı"
             }
