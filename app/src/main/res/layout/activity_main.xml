@@ -35,7 +35,7 @@
             android:id="@+id/lastText"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="Listeyi kameraya doğru tutun"
+            android:text="Listeyi kameraya doğru tutun, satıra dokunarak işaretleyin"
             android:textColor="#BBBBBB"
             android:textSize="14sp" />
 
@@ -50,21 +50,40 @@
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:text="Liste" />
+                android:minWidth="0dp"
+                android:paddingHorizontal="4dp"
+                android:text="Liste"
+                android:textSize="12sp" />
 
             <Button
                 android:id="@+id/btnShare"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:text="Paylaş" />
+                android:minWidth="0dp"
+                android:paddingHorizontal="4dp"
+                android:text="Paylaş"
+                android:textSize="12sp" />
+
+            <Button
+                android:id="@+id/btnImport"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:minWidth="0dp"
+                android:paddingHorizontal="4dp"
+                android:text="İçe aktar"
+                android:textSize="12sp" />
 
             <Button
                 android:id="@+id/btnReset"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:text="Sıfırla" />
+                android:minWidth="0dp"
+                android:paddingHorizontal="4dp"
+                android:text="Sıfırla"
+                android:textSize="12sp" />
         </LinearLayout>
     </LinearLayout>
 </FrameLayout>
