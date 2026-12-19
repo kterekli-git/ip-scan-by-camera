@@ -7,17 +7,24 @@ import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
 import android.util.AttributeSet
+import android.view.MotionEvent
 import android.view.View
+import kotlin.math.abs
 
 class OverlayView(context: Context, attrs: AttributeSet?) : View(context, attrs) {
 
     enum class State { NEW, KNOWN, PENDING }
 
-    data class Box(val rect: Rect, val state: State)
+    data class Box(val rect: Rect, val state: State, val ip: String, val checked: Boolean)
+
+    // Satıra dokunulunca çağrılır (IP kontrol edildi/edilmedi geçişi için)
+    var onTap: ((String) -> Unit)? = null
 
     private var boxes: List<Box> = emptyList()
     private var imgW = 1
     private var imgH = 1
+
+    private val density = resources.displayMetrics.density
 
     private val newStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE; strokeWidth = 8f; color = Color.RED
@@ -35,8 +42,11 @@ class OverlayView(context: Context, attrs: AttributeSet?) : View(context, attrs)
     private val labelText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE; textSize = 36f; isFakeBoldText = true
     }
-    private val dotFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val dotRed = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL; color = Color.RED
+    }
+    private val dotGreen = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL; color = Color.rgb(0, 200, 83)
     }
     private val dotRing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE; strokeWidth = 4f; color = Color.WHITE
@@ -49,27 +59,31 @@ class OverlayView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         invalidate()
     }
 
-    override fun onDraw(canvas: Canvas) {
-        super.onDraw(canvas)
+    private fun toViewRect(r: Rect): RectF {
         val s = minOf(width.toFloat() / imgW, height.toFloat() / imgH)
         val dx = (width - imgW * s) / 2f
         val dy = (height - imgH * s) / 2f
+        return RectF(r.left * s + dx, r.top * s + dy, r.right * s + dx, r.bottom * s + dy)
+    }
 
+    private fun drawDot(canvas: Canvas, r: RectF, radius: Float, paint: Paint) {
+        val cx = minOf(r.right + 26f, width - 22f)
+        val cy = (r.top + r.bottom) / 2f
+        canvas.drawCircle(cx, cy, radius, paint)
+        canvas.drawCircle(cx, cy, radius, dotRing)
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
         for (b in boxes) {
-            val r = RectF(
-                b.rect.left * s + dx, b.rect.top * s + dy,
-                b.rect.right * s + dx, b.rect.bottom * s + dy
-            )
+            val r = toViewRect(b.rect)
             when (b.state) {
                 State.NEW -> {
                     canvas.drawRect(r, newFill)
                     canvas.drawRect(r, newStroke)
 
-                    // Satır yanında kırmızı işaret (ekran dışına taşmasın diye sınırlı)
-                    val cx = minOf(r.right + 26f, width - 22f)
-                    val cy = (r.top + r.bottom) / 2f
-                    canvas.drawCircle(cx, cy, 16f, dotFill)
-                    canvas.drawCircle(cx, cy, 16f, dotRing)
+                    // İşlenmemiş yeni = kırmızı nokta, kontrol edilmiş yeni = yeşil nokta
+                    drawDot(canvas, r, 16f, if (b.checked) dotGreen else dotRed)
 
                     val label = "YENİ"
                     val tw = labelText.measureText(label)
@@ -77,9 +91,51 @@ class OverlayView(context: Context, attrs: AttributeSet?) : View(context, attrs)
                     canvas.drawRect(r.left, top, r.left + tw + 16f, top + 44f, labelBg)
                     canvas.drawText(label, r.left + 8f, top + 34f, labelText)
                 }
-                State.KNOWN -> canvas.drawRect(r, knownStroke)
+                State.KNOWN -> {
+                    canvas.drawRect(r, knownStroke)
+                    if (b.checked) drawDot(canvas, r, 10f, dotGreen)
+                }
                 State.PENDING -> canvas.drawRect(r, pendingStroke)
             }
         }
+    }
+
+    // Dokunulan satırı bul: satır genişliği + yukarı/aşağı payı (tcp:// satırı üzerine de basılabilir)
+    private fun hit(x: Float, y: Float): String? {
+        var best: String? = null
+        var bestDist = Float.MAX_VALUE
+        val padX = 24f * density
+        for (b in boxes) {
+            val r = toViewRect(b.rect)
+            val padY = maxOf(r.height() * 0.9f, 20f * density)
+            val cy = (r.top + r.bottom) / 2f
+            val dy = abs(y - cy)
+            if (x >= r.left - padX && x <= r.right + padX && dy <= padY + r.height() / 2f) {
+                if (dy < bestDist) {
+                    bestDist = dy
+                    best = b.ip
+                }
+            }
+        }
+        return best
+    }
+
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        when (e.action) {
+            MotionEvent.ACTION_DOWN -> return true
+            MotionEvent.ACTION_UP -> {
+                val ip = hit(e.x, e.y)
+                if (ip != null) {
+                    onTap?.invoke(ip)
+                    performClick()
+                }
+                return true
+            }
+        }
+        return super.onTouchEvent(e)
+    }
+
+    override fun performClick(): Boolean {
+        return super.performClick()
     }
 }
