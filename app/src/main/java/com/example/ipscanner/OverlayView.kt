@@ -35,6 +35,12 @@ class OverlayView(context: Context, attrs: AttributeSet?) : View(context, attrs)
     private val labelText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE; textSize = 36f; isFakeBoldText = true
     }
+    private val dotFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL; color = Color.RED
+    }
+    private val dotRing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE; strokeWidth = 4f; color = Color.WHITE
+    }
 
     fun setData(newBoxes: List<Box>, w: Int, h: Int) {
         boxes = newBoxes
@@ -58,6 +64,13 @@ class OverlayView(context: Context, attrs: AttributeSet?) : View(context, attrs)
                 State.NEW -> {
                     canvas.drawRect(r, newFill)
                     canvas.drawRect(r, newStroke)
+
+                    // Satır yanında kırmızı işaret (ekran dışına taşmasın diye sınırlı)
+                    val cx = minOf(r.right + 26f, width - 22f)
+                    val cy = (r.top + r.bottom) / 2f
+                    canvas.drawCircle(cx, cy, 16f, dotFill)
+                    canvas.drawCircle(cx, cy, 16f, dotRing)
+
                     val label = "YENİ"
                     val tw = labelText.measureText(label)
                     val top = (r.top - 44f).coerceAtLeast(0f)
