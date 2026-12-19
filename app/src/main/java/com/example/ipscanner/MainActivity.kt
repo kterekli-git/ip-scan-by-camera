@@ -6,13 +6,14 @@ import android.content.pm.PackageManager
 import android.os.Bundle
 import android.os.SystemClock
 import android.util.Size
+import android.widget.ArrayAdapter
 import android.widget.Button
+import android.widget.ListView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
-import androidx.camera.core.AspectRatio
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
@@ -42,13 +43,15 @@ class MainActivity : AppCompatActivity() {
 
     // Görülmüş IP'ler (sıralı, kalıcı)
     private val seen = LinkedHashSet<String>()
+    // Kontrol edildi olarak işaretlenen IP'ler (kalıcı)
+    private val checked = HashSet<String>()
     // Henüz onaylanmamış adaylar: IP -> kaç karede görüldü
     private val pending = HashMap<String, Int>()
-    // Yakın zamanda eklenen IP'ler (kırmızı vurgu için)
+    // Yakın zamanda eklenen IP'ler (kırmızı vurgu için), seans içinde tutulur
     private val recentNew = HashMap<String, Long>()
 
     private val confirmFrames = 2
-    private val highlightMs = 4000L
+    private val highlightMs = 5 * 60 * 1000L   // yeni IP 5 dakika boyunca belirgin kalır
 
     private val permissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -67,7 +70,7 @@ class MainActivity : AppCompatActivity() {
         lastText = findViewById(R.id.lastText)
         executor = Executors.newSingleThreadExecutor()
 
-        loadSeen()
+        loadState()
         updateCount()
 
         findViewById<Button>(R.id.btnList).setOnClickListener { showList() }
@@ -194,13 +197,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateCount() {
-        countText.text = "Benzersiz IP: ${seen.size}"
+        val done = seen.count { checked.contains(it) }
+        countText.text = "Benzersiz IP: ${seen.size}   Kontrol edilen: $done"
     }
 
-    private fun loadSeen() {
-        val s = getSharedPreferences("ips", MODE_PRIVATE).getString("seen", "") ?: ""
+    private fun loadState() {
+        val p = getSharedPreferences("ips", MODE_PRIVATE)
         seen.clear()
-        s.split("\n").filter { it.isNotBlank() }.forEach { seen.add(it) }
+        (p.getString("seen", "") ?: "").split("\n").filter { it.isNotBlank() }.forEach { seen.add(it) }
+        checked.clear()
+        (p.getString("checked", "") ?: "").split("\n").filter { it.isNotBlank() }.forEach { checked.add(it) }
     }
 
     private fun saveSeen() {
@@ -208,16 +214,52 @@ class MainActivity : AppCompatActivity() {
             .edit().putString("seen", seen.joinToString("\n")).apply()
     }
 
+    private fun saveChecked() {
+        getSharedPreferences("ips", MODE_PRIVATE)
+            .edit().putString("checked", checked.joinToString("\n")).apply()
+    }
+
     private fun showList() {
         if (seen.isEmpty()) {
             Toast.makeText(this, "Liste boş", Toast.LENGTH_SHORT).show()
             return
         }
-        AlertDialog.Builder(this)
-            .setTitle("IP listesi (${seen.size})")
-            .setItems(seen.toTypedArray(), null)
+        // En yeni eklenen en üstte
+        val items = seen.toList().asReversed()
+
+        val listView = ListView(this)
+        listView.choiceMode = ListView.CHOICE_MODE_MULTIPLE
+        listView.adapter = ArrayAdapter(
+            this, android.R.layout.simple_list_item_multiple_choice, items
+        )
+        items.forEachIndexed { i, ip -> listView.setItemChecked(i, checked.contains(ip)) }
+
+        fun titleText(): String {
+            val done = items.count { checked.contains(it) }
+            return "IP listesi  (kontrol: $done / ${items.size})"
+        }
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(titleText())
+            .setView(listView)
             .setPositiveButton("Kapat", null)
-            .show()
+            .setNeutralButton("Kontrolleri temizle") { _, _ ->
+                checked.clear()
+                saveChecked()
+                updateCount()
+            }
+            .create()
+
+        // Satıra dokununca işaret aç/kapa
+        listView.setOnItemClickListener { _, _, pos, _ ->
+            val ip = items[pos]
+            if (listView.isItemChecked(pos)) checked.add(ip) else checked.remove(ip)
+            saveChecked()
+            updateCount()
+            dialog.setTitle(titleText())
+        }
+
+        dialog.show()
     }
 
     private fun shareList() {
@@ -225,7 +267,9 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "Liste boş", Toast.LENGTH_SHORT).show()
             return
         }
-        val body = "ip\n" + seen.joinToString("\n")
+        val body = "ip,kontrol\n" + seen.joinToString("\n") {
+            "$it,${if (checked.contains(it)) "evet" else "hayir"}"
+        }
         val send = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
             putExtra(Intent.EXTRA_SUBJECT, "IP listesi")
@@ -237,10 +281,10 @@ class MainActivity : AppCompatActivity() {
     private fun confirmReset() {
         AlertDialog.Builder(this)
             .setTitle("Listeyi sıfırla?")
-            .setMessage("Kayıtlı ${seen.size} IP silinecek.")
+            .setMessage("Kayıtlı ${seen.size} IP ve kontrol işaretleri silinecek.")
             .setPositiveButton("Sıfırla") { _, _ ->
-                seen.clear(); pending.clear(); recentNew.clear()
-                saveSeen(); updateCount()
+                seen.clear(); checked.clear(); pending.clear(); recentNew.clear()
+                saveSeen(); saveChecked(); updateCount()
                 lastText.text = "Liste sıfırlandı"
             }
             .setNegativeButton("Vazgeç", null)
