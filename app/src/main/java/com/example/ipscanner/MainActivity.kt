@@ -4,8 +4,10 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Rect
+import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.util.Log
 import android.util.Size
 import android.view.WindowManager
 import android.widget.ArrayAdapter
@@ -63,12 +65,16 @@ class MainActivity : AppCompatActivity() {
     private class Det(val ip: String, val rect: Rect)
 
     private val tracks = ArrayList<Track>()
-    private val holdMs = 700L              // okunmayan satırın kutusu bu kadar kalır
+    private val holdMs = 900L              // okunmayan satırın kutusu bu kadar kalır
     private val smooth = 0.6f              // konum yumuşatma (1 = yumuşatma yok)
     private val pendingTime = HashMap<String, Long>()
     private val pendingWindowMs = 1500L    // aday IP'nin onay penceresi
-    private val minFrameGapMs = 100L       // pil/ısınma için kare aralığı
+    private val minFrameGapMs = 150L       // pil/ısınma için kare aralığı
     private var lastAnalysisAt = 0L
+
+    // "Kural zaten var" uyarısı görülen IP'yi otomatik kontrol edildi yap
+    private val ruleMarkers = listOf("alreadyexist", "rulealready")
+    private val autoDone = HashSet<String>()
 
     private val confirmFrames = 2
     private val highlightMs = 5 * 60 * 1000L   // yeni IP 5 dakika boyunca belirgin kalır
@@ -84,6 +90,8 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_main)
         // Uygulama açıkken ekran kararmasın / kapanmasın
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        installCrashLogger()
+        checkPreviousExit()
 
         previewView = findViewById(R.id.previewView)
         previewView.scaleType = PreviewView.ScaleType.FIT_CENTER
@@ -171,7 +179,14 @@ class MainActivity : AppCompatActivity() {
         val input = InputImage.fromMediaImage(media, rotation)
 
         recognizer.process(input)
-            .addOnSuccessListener { text -> handleResult(text, w, h) }
+            .addOnSuccessListener { text ->
+                try {
+                    handleResult(text, w, h)
+                } catch (e: Exception) {
+                    Log.e("IpScanner", "handleResult", e)
+                    lastText.text = "Okuma hatası: ${e.javaClass.simpleName}"
+                }
+            }
             .addOnCompleteListener { proxy.close() }
     }
 
@@ -184,11 +199,17 @@ class MainActivity : AppCompatActivity() {
 
         // 1) Bu karedeki tespitler
         val dets = ArrayList<Det>()
+        val msgs = ArrayList<Rect>()
         for (block in text.textBlocks) {
             for (line in block.lines) {
                 val rect = line.boundingBox ?: continue
                 // Kadraj üst/alt kenarında yarım kalan satırları yok say
                 if (rect.top <= h * 0.01 || rect.bottom >= h * 0.99) continue
+                val letters = line.text.lowercase().filter { it.isLetter() }
+                if (ruleMarkers.any { letters.contains(it) }) {
+                    msgs.add(rect)
+                    continue
+                }
                 val ip = IpExtractor.extract(line.text) ?: continue
                 dets.add(Det(ip, rect))
             }
@@ -212,6 +233,34 @@ class MainActivity : AppCompatActivity() {
                 pending[ip] = c
                 pendingShown.add(ip)
             }
+        }
+
+        // 2b) "This rule already exists" satırının hemen üstündeki IP otomatik kontrol edilir
+        var autoChanged = false
+        for (m in msgs) {
+            var target: Det? = null
+            var bestGap = Float.MAX_VALUE
+            for (d in dets) {
+                val gap = (m.top - d.rect.bottom).toFloat()
+                if (gap < -m.height() * 0.5f || gap > m.height() * 5f) continue
+                if (d.rect.right <= m.left || d.rect.left >= m.right) continue
+                if (gap < bestGap) {
+                    bestGap = gap
+                    target = d
+                }
+            }
+            val ip = target?.ip ?: continue
+            if (seen.contains(ip) && !autoDone.contains(ip)) {
+                autoDone.add(ip)
+                if (checked.add(ip)) {
+                    autoChanged = true
+                    lastText.text = "Otomatik kontrol edildi: $ip"
+                }
+            }
+        }
+        if (autoChanged) {
+            saveChecked()
+            updateCount()
         }
 
         // 3) İzleri güncelle: aynı IP'nin en yakın izine eşle, konumu yumuşat
@@ -273,6 +322,81 @@ class MainActivity : AppCompatActivity() {
         if (added) {
             saveSeen()
             updateCount()
+        }
+    }
+
+    // Çökme olursa kaydı sakla, bir sonraki açılışta göster
+    private fun installCrashLogger() {
+        val prev = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { t, e ->
+            try {
+                getSharedPreferences("diag", MODE_PRIVATE).edit()
+                    .putString("crash", Log.getStackTraceString(e).take(3500))
+                    .commit()
+            } catch (ex: Throwable) {
+            }
+            prev?.uncaughtException(t, e)
+        }
+    }
+
+    // Önceki oturumun neden kapandığını (çökme, bellek, sistem vb.) göster
+    private fun checkPreviousExit() {
+        try {
+            val p = getSharedPreferences("diag", MODE_PRIVATE)
+            val sb = StringBuilder()
+
+            val crash = p.getString("crash", null)
+            if (crash != null) {
+                sb.append("Çökme kaydı:\n").append(crash).append("\n\n")
+                p.edit().remove("crash").apply()
+            }
+
+            if (Build.VERSION.SDK_INT >= 30) {
+                val am = getSystemService(ACTIVITY_SERVICE) as android.app.ActivityManager
+                val last = am.getHistoricalProcessExitReasons(packageName, 0, 1).firstOrNull()
+                val lastTs = p.getLong("exitTs", 0L)
+                if (last != null && last.timestamp > lastTs) {
+                    p.edit().putLong("exitTs", last.timestamp).apply()
+                    val r = last.reason
+                    // 1 kendi kapandı, 8 izin değişti, 10/11 kullanıcı kapattı, 15/16 paket güncellendi
+                    val benign = r == 1 || r == 8 || r == 10 || r == 11 || r == 15 || r == 16
+                    if (!benign) {
+                        val name = when (r) {
+                            2 -> "Sistem sonlandırdı (SIGNALED)"
+                            3 -> "Bellek yetersiz (LOW_MEMORY)"
+                            4 -> "Uygulama çöktü (CRASH)"
+                            5 -> "Yerel çökme (CRASH_NATIVE)"
+                            6 -> "Yanıt vermedi (ANR)"
+                            9 -> "Aşırı kaynak kullanımı (EXCESSIVE_RESOURCE_USAGE)"
+                            12 -> "Bağımlı süreç öldü (DEPENDENCY_DIED)"
+                            13 -> "Diğer (OTHER)"
+                            14 -> "Dondurma (FREEZER)"
+                            else -> "Kod $r"
+                        }
+                        sb.append("Önceki kapanış nedeni: ").append(name).append("\n")
+                        sb.append("Açıklama: ").append(last.description).append("\n")
+                        sb.append("Önem düzeyi: ").append(last.importance).append("\n")
+                    }
+                }
+            }
+
+            if (sb.isNotEmpty()) {
+                val msg = sb.toString()
+                AlertDialog.Builder(this)
+                    .setTitle("Önceki oturum kapanış kaydı")
+                    .setMessage(msg)
+                    .setPositiveButton("Paylaş") { _, _ ->
+                        val send = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, msg)
+                        }
+                        startActivity(Intent.createChooser(send, "Kaydı paylaş"))
+                    }
+                    .setNegativeButton("Kapat", null)
+                    .show()
+            }
+        } catch (ex: Exception) {
+            Log.e("IpScanner", "checkPreviousExit", ex)
         }
     }
 
@@ -429,7 +553,7 @@ class MainActivity : AppCompatActivity() {
             .setTitle("Listeyi sıfırla?")
             .setMessage("Kayıtlı ${seen.size} IP ve kontrol işaretleri silinecek.")
             .setPositiveButton("Sıfırla") { _, _ ->
-                seen.clear(); checked.clear(); pending.clear(); pendingTime.clear(); recentNew.clear(); tracks.clear()
+                seen.clear(); checked.clear(); pending.clear(); pendingTime.clear(); recentNew.clear(); tracks.clear(); autoDone.clear()
                 saveSeen(); saveChecked(); updateCount()
                 lastText.text = "Liste sıfırlandı"
             }
