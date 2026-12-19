@@ -1,7 +1,8 @@
 package com.example.ipscanner
 
 /**
- * Bir OCR satırından IPv4 adresi çıkarır. Port ve tcp:// satırları yok sayılır.
+ * Bir OCR satırından IPv4 adresi çıkarır. Port ve tcp:// kısımları yok sayılır.
+ * OCR iki satırı birleştirirse ("IP:443 tcp://IP:443") "tcp" öncesindeki kısım kullanılır.
  */
 object IpExtractor {
 
@@ -10,11 +11,18 @@ object IpExtractor {
 
     fun extract(raw: String): String? {
         val lower = raw.lowercase()
-        // "tcp://..." kopya satırlarını atla
-        if (lower.contains("tcp") || lower.contains("//")) return null
 
-        val sb = StringBuilder(raw.length)
-        for (ch in raw) {
+        // "tcp", "//" veya ":/" görülen yerden sonrasını at
+        var cut = lower.length
+        for (marker in listOf("tcp", "//", ":/")) {
+            val i = lower.indexOf(marker)
+            if (i in 0 until cut) cut = i
+        }
+        if (cut == 0) return null
+        val head = raw.substring(0, cut)
+
+        val sb = StringBuilder(head.length)
+        for (ch in head) {
             sb.append(
                 when (ch) {
                     'O', 'o', 'D', 'Q' -> '0'
