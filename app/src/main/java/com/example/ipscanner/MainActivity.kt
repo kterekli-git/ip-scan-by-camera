@@ -44,6 +44,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var countText: TextView
     private lateinit var lastText: TextView
     private lateinit var executor: ExecutorService
+    private lateinit var settings: AppSettings
 
     private val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
 
@@ -65,11 +66,11 @@ class MainActivity : AppCompatActivity() {
     private class Det(val ip: String, val rect: Rect)
 
     private val tracks = ArrayList<Track>()
-    private val holdMs = 900L              // okunmayan satırın kutusu bu kadar kalır
+    private var holdMs = 900L              // okunmayan satırın kutusu bu kadar kalır
     private val smooth = 0.6f              // konum yumuşatma (1 = yumuşatma yok)
     private val pendingTime = HashMap<String, Long>()
     private val pendingWindowMs = 1500L    // aday IP'nin onay penceresi
-    private val minFrameGapMs = 150L       // pil/ısınma için kare aralığı
+    private var minFrameGapMs = 150L       // pil/ısınma için kare aralığı
     private var lastAnalysisAt = 0L
 
     // "Kural zaten var" uyarısı görülen IP'yi otomatik kontrol edildi yap
@@ -77,7 +78,7 @@ class MainActivity : AppCompatActivity() {
     private val autoDone = HashSet<String>()
 
     private val confirmFrames = 2
-    private val highlightMs = 5 * 60 * 1000L   // yeni IP 5 dakika boyunca belirgin kalır
+    private var highlightMs = 5 * 60 * 1000L   // yeni IP 5 dakika boyunca belirgin kalır
 
     private val permissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -97,6 +98,8 @@ class MainActivity : AppCompatActivity() {
         previewView.scaleType = PreviewView.ScaleType.FIT_CENTER
         overlay = findViewById(R.id.overlay)
         overlay.onTap = { ip -> toggleChecked(ip) }
+        settings = AppSettings(this)
+        applySettings()
         countText = findViewById(R.id.countText)
         lastText = findViewById(R.id.lastText)
         executor = Executors.newSingleThreadExecutor()
@@ -107,6 +110,9 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnList).setOnClickListener { showList() }
         findViewById<Button>(R.id.btnShare).setOnClickListener { shareList() }
         findViewById<Button>(R.id.btnImport).setOnClickListener { showImport() }
+        findViewById<Button>(R.id.btnSettings).setOnClickListener {
+            SettingsPanel.show(this, settings) { applySettings() }
+        }
         findViewById<Button>(R.id.btnReset).setOnClickListener { confirmReset() }
 
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
@@ -360,7 +366,8 @@ class MainActivity : AppCompatActivity() {
                     val r = last.reason
                     // 1 kendi kapandı, 8 izin değişti, 10/11 kullanıcı kapattı, 15/16 paket güncellendi
                     val benign = r == 1 || r == 8 || r == 10 || r == 11 || r == 15 || r == 16
-                    if (!benign) {
+                    // importance 300+ = arka plan/önbellek: sistemin normal temizliği, gösterme
+                    if (!benign && last.importance <= 230) {
                         val name = when (r) {
                             2 -> "Sistem sonlandırdı (SIGNALED)"
                             3 -> "Bellek yetersiz (LOW_MEMORY)"
@@ -400,6 +407,35 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // Ayarları çalışma değerlerine ve çizim katmanına uygula
+    private fun applySettings() {
+        minFrameGapMs = settings.scanGapMs
+        holdMs = maxOf(900L, minFrameGapMs * 5)
+        val mins = settings.highlightMinutes
+        highlightMs = if (mins <= 0) Long.MAX_VALUE / 4 else mins * 60_000L
+        overlay.applySettings(settings)
+    }
+
+    private fun ipToLong(ip: String): Long {
+        var v = 0L
+        for (part in ip.split(".")) {
+            v = v * 256 + (part.toLongOrNull() ?: 0L)
+        }
+        return v
+    }
+
+    // Liste sıralaması (ayarlardan seçilir)
+    private fun sortedItems(): List<String> {
+        val newestFirst = seen.toList().asReversed()
+        return when (settings.sortMode) {
+            1 -> seen.toList()
+            2 -> seen.sortedBy { ipToLong(it) }
+            3 -> seen.sortedByDescending { ipToLong(it) }
+            4 -> newestFirst.sortedBy { if (checked.contains(it)) 1 else 0 }
+            else -> newestFirst
+        }
+    }
+
     private fun updateCount() {
         val done = seen.count { checked.contains(it) }
         countText.text = "Benzersiz IP: ${seen.size}   Kontrol edilen: $done"
@@ -428,8 +464,8 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "Liste boş", Toast.LENGTH_SHORT).show()
             return
         }
-        // En yeni eklenen en üstte
-        val items = seen.toList().asReversed()
+        // Sıralama ayarlardan seçilir
+        val items = sortedItems()
 
         val listView = ListView(this)
         listView.choiceMode = ListView.CHOICE_MODE_MULTIPLE
