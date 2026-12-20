@@ -23,33 +23,49 @@ class OverlayView(context: Context, attrs: AttributeSet?) : View(context, attrs)
     private var boxes: List<Box> = emptyList()
     private var imgW = 1
     private var imgH = 1
+    private var showLabel = false
 
     private val density = resources.displayMetrics.density
 
     private val newStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE; strokeWidth = 8f; color = Color.RED
+        style = Paint.Style.STROKE; strokeWidth = 8f; color = AppSettings.DEF_NEW_FRAME
     }
     private val newFill = Paint().apply {
         style = Paint.Style.FILL; color = Color.argb(70, 255, 0, 0)
     }
     private val knownStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE; strokeWidth = 3f; color = Color.rgb(0, 200, 83)
+        style = Paint.Style.STROKE; strokeWidth = 3f; color = AppSettings.DEF_KNOWN_FRAME
     }
     private val pendingStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE; strokeWidth = 4f; color = Color.YELLOW
     }
-    private val labelBg = Paint().apply { style = Paint.Style.FILL; color = Color.RED }
+    private val labelBg = Paint().apply {
+        style = Paint.Style.FILL; color = AppSettings.DEF_NEW_FRAME
+    }
     private val labelText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE; textSize = 36f; isFakeBoldText = true
     }
-    private val dotRed = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL; color = Color.RED
+    private val dotUnchecked = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL; color = AppSettings.DEF_DOT_UNCHECKED
     }
-    private val dotGreen = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL; color = Color.rgb(0, 200, 83)
+    private val dotChecked = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL; color = AppSettings.DEF_DOT_CHECKED
     }
     private val dotRing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE; strokeWidth = 4f; color = Color.WHITE
+    }
+
+    /** Renkleri ve yazı görünürlüğünü ayarlardan uygula. */
+    fun applySettings(s: AppSettings) {
+        val nc = s.newFrameColor
+        newStroke.color = nc
+        newFill.color = Color.argb(70, Color.red(nc), Color.green(nc), Color.blue(nc))
+        labelBg.color = nc
+        knownStroke.color = s.knownFrameColor
+        dotUnchecked.color = s.dotUncheckedColor
+        dotChecked.color = s.dotCheckedColor
+        showLabel = s.showNewLabel
+        invalidate()
     }
 
     fun setData(newBoxes: List<Box>, w: Int, h: Int) {
@@ -81,19 +97,21 @@ class OverlayView(context: Context, attrs: AttributeSet?) : View(context, attrs)
                 State.NEW -> {
                     canvas.drawRect(r, newFill)
                     canvas.drawRect(r, newStroke)
+                    drawDot(canvas, r, 16f, if (b.checked) dotChecked else dotUnchecked)
 
-                    // İşlenmemiş yeni = kırmızı nokta, kontrol edilmiş yeni = yeşil nokta
-                    drawDot(canvas, r, 16f, if (b.checked) dotGreen else dotRed)
-
-                    val label = "YENİ"
-                    val tw = labelText.measureText(label)
-                    val top = (r.top - 44f).coerceAtLeast(0f)
-                    canvas.drawRect(r.left, top, r.left + tw + 16f, top + 44f, labelBg)
-                    canvas.drawText(label, r.left + 8f, top + 34f, labelText)
+                    if (showLabel) {
+                        val label = "YENİ"
+                        val tw = labelText.measureText(label)
+                        val top = (r.top - 44f).coerceAtLeast(0f)
+                        canvas.drawRect(r.left, top, r.left + tw + 16f, top + 44f, labelBg)
+                        canvas.drawText(label, r.left + 8f, top + 34f, labelText)
+                    }
                 }
                 State.KNOWN -> {
                     canvas.drawRect(r, knownStroke)
-                    if (b.checked) drawDot(canvas, r, 10f, dotGreen)
+                    // Kontrol edilmemiş eski IP daha büyük nokta ile dikkat çeker
+                    if (b.checked) drawDot(canvas, r, 10f, dotChecked)
+                    else drawDot(canvas, r, 14f, dotUnchecked)
                 }
                 State.PENDING -> canvas.drawRect(r, pendingStroke)
             }
