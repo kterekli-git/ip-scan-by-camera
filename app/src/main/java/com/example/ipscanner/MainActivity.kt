@@ -74,7 +74,7 @@ class MainActivity : AppCompatActivity() {
     private var lastAnalysisAt = 0L
 
     // "Kural zaten var" uyarısı görülen IP'yi otomatik kontrol edildi yap
-    private val ruleMarkers = listOf("alreadyexist", "rulealready")
+    private val ruleMarkers = listOf("alreadyexist", "rulealready", "kuralzaten", "zatenvar")
     private val autoDone = HashSet<String>()
 
     private val confirmFrames = 2
