@@ -33,6 +33,11 @@ class AppSettings(context: Context) {
         get() = p.getInt("dotCheckedColor", DEF_DOT_CHECKED)
         set(v) { p.edit().putInt("dotCheckedColor", v).apply() }
 
+    /** 0 = satır sonu (yazı yönüne göre), 1 = satır başı, 2 = ekrana göre çerçevenin sağı */
+    var dotPlacement: Int
+        get() = p.getInt("dotPlacement", 0)
+        set(v) { p.edit().putInt("dotPlacement", v).apply() }
+
     var showNewLabel: Boolean
         get() = p.getBoolean("showNewLabel", false)
         set(v) { p.edit().putBoolean("showNewLabel", v).apply() }
@@ -70,6 +75,12 @@ class AppSettings(context: Context) {
             "Camgöbeği" to Color.rgb(0, 229, 255),
             "Pembe" to Color.rgb(255, 64, 129),
             "Beyaz" to Color.rgb(255, 255, 255)
+        )
+
+        val DOT_OPTIONS = listOf(
+            "Satırın sonunda (yazı yönüne göre)",
+            "Satırın başında (yazı yönüne göre)",
+            "Çerçevenin sağında (ekrana göre)"
         )
 
         val SORT_OPTIONS = listOf(
@@ -177,6 +188,13 @@ object SettingsPanel {
         }
         addRow("Nokta rengi: kontrol edilmiş", { colorName(s.dotCheckedColor) }, colorNames) {
             s.dotCheckedColor = AppSettings.COLORS[it].second
+        }
+        addRow(
+            "Nokta konumu",
+            { AppSettings.DOT_OPTIONS.getOrNull(s.dotPlacement) ?: AppSettings.DOT_OPTIONS[0] },
+            AppSettings.DOT_OPTIONS
+        ) {
+            s.dotPlacement = it
         }
 
         val sw = SwitchCompat(activity)
