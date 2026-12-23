@@ -3,6 +3,7 @@ package com.example.ipscanner
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Point
 import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
@@ -33,6 +34,7 @@ import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.Text
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import kotlin.math.abs
 import kotlin.math.hypot
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -61,9 +63,17 @@ class MainActivity : AppCompatActivity() {
     private class Track(
         val ip: String,
         var l: Float, var t: Float, var r: Float, var b: Float,
-        var lastSeen: Long
+        var lastSeen: Long,
+        var ux: Float, var uy: Float
     )
-    private class Det(val ip: String, val rect: Rect)
+    private class Det(
+        val ip: String, val rect: Rect,
+        val ux: Float, val uy: Float, val len: Float, val hgt: Float
+    )
+    private class Msg(
+        val rect: Rect,
+        val ux: Float, val uy: Float, val len: Float, val hgt: Float
+    )
 
     private val tracks = ArrayList<Track>()
     private var holdMs = 900L              // okunmayan satırın kutusu bu kadar kalır
@@ -205,19 +215,20 @@ class MainActivity : AppCompatActivity() {
 
         // 1) Bu karedeki tespitler
         val dets = ArrayList<Det>()
-        val msgs = ArrayList<Rect>()
+        val msgs = ArrayList<Msg>()
         for (block in text.textBlocks) {
             for (line in block.lines) {
                 val rect = line.boundingBox ?: continue
                 // Kadraj üst/alt kenarında yarım kalan satırları yok say
                 if (rect.top <= h * 0.01 || rect.bottom >= h * 0.99) continue
+                val g = lineGeom(rect, line.cornerPoints)
                 val letters = line.text.lowercase().filter { it.isLetter() }
                 if (ruleMarkers.any { letters.contains(it) }) {
-                    msgs.add(rect)
+                    msgs.add(Msg(rect, g[0], g[1], g[2], g[3]))
                     continue
                 }
                 val ip = IpExtractor.extract(line.text) ?: continue
-                dets.add(Det(ip, rect))
+                dets.add(Det(ip, rect, g[0], g[1], g[2], g[3]))
             }
         }
 
@@ -241,21 +252,34 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // 2b) "This rule already exists" satırının hemen üstündeki IP otomatik kontrol edilir
+        // 2b) "Kural zaten var" uyarısının, yazı yönüne göre hemen üstündeki IP otomatik kontrol edilir
+        //     (telefon yan ya da ters tutulsa da çalışır)
         var autoChanged = false
+        var warnWithoutIp = false
         for (m in msgs) {
+            val mcx = m.rect.exactCenterX()
+            val mcy = m.rect.exactCenterY()
+            val vx = -m.uy   // yazının "aşağı" yönü
+            val vy = m.ux
             var target: Det? = null
-            var bestGap = Float.MAX_VALUE
+            var bestUp = Float.MAX_VALUE
             for (d in dets) {
-                val gap = (m.top - d.rect.bottom).toFloat()
-                if (gap < -m.height() * 0.5f || gap > m.height() * 5f) continue
-                if (d.rect.right <= m.left || d.rect.left >= m.right) continue
-                if (gap < bestGap) {
-                    bestGap = gap
+                val ox = d.rect.exactCenterX() - mcx
+                val oy = d.rect.exactCenterY() - mcy
+                val du = ox * m.ux + oy * m.uy
+                val up = -(ox * vx + oy * vy)
+                if (up <= 0f || up > (m.hgt + d.hgt) * 3f) continue
+                if (abs(du) > (m.len + d.len) / 2f) continue
+                if (up < bestUp) {
+                    bestUp = up
                     target = d
                 }
             }
-            val ip = target?.ip ?: continue
+            val ip = target?.ip
+            if (ip == null) {
+                warnWithoutIp = true
+                continue
+            }
             if (seen.contains(ip) && !autoDone.contains(ip)) {
                 autoDone.add(ip)
                 if (checked.add(ip)) {
@@ -267,6 +291,8 @@ class MainActivity : AppCompatActivity() {
         if (autoChanged) {
             saveChecked()
             updateCount()
+        } else if (warnWithoutIp) {
+            lastText.text = "Uyarı yazısı okundu ama üstünde IP bulunamadı"
         }
 
         // 3) İzleri güncelle: aynı IP'nin en yakın izine eşle, konumu yumuşat
@@ -292,13 +318,15 @@ class MainActivity : AppCompatActivity() {
                 best.r += (d.rect.right - best.r) * smooth
                 best.b += (d.rect.bottom - best.b) * smooth
                 best.lastSeen = now
+                best.ux = d.ux
+                best.uy = d.uy
                 matched.add(best)
             } else {
                 val tr = Track(
                     d.ip,
                     d.rect.left.toFloat(), d.rect.top.toFloat(),
                     d.rect.right.toFloat(), d.rect.bottom.toFloat(),
-                    now
+                    now, d.ux, d.uy
                 )
                 tracks.add(tr)
                 matched.add(tr)
@@ -314,13 +342,13 @@ class MainActivity : AppCompatActivity() {
             boxes.add(
                 OverlayView.Box(
                     Rect(tr.l.toInt(), tr.t.toInt(), tr.r.toInt(), tr.b.toInt()),
-                    st, tr.ip, checked.contains(tr.ip)
+                    st, tr.ip, checked.contains(tr.ip), tr.ux, tr.uy
                 )
             )
         }
         for (d in dets) {
             if (pendingShown.contains(d.ip)) {
-                boxes.add(OverlayView.Box(d.rect, OverlayView.State.PENDING, d.ip, false))
+                boxes.add(OverlayView.Box(d.rect, OverlayView.State.PENDING, d.ip, false, d.ux, d.uy))
             }
         }
 
@@ -405,6 +433,20 @@ class MainActivity : AppCompatActivity() {
         } catch (ex: Exception) {
             Log.e("IpScanner", "checkPreviousExit", ex)
         }
+    }
+
+    // Satırın okuma yönü ve boyutu: [ux, uy, uzunluk, yükseklik]
+    private fun lineGeom(rect: Rect, pts: Array<Point>?): FloatArray {
+        if (pts != null && pts.size >= 4) {
+            val dx = (pts[1].x - pts[0].x).toFloat()
+            val dy = (pts[1].y - pts[0].y).toFloat()
+            val len = hypot(dx, dy)
+            val hx = (pts[3].x - pts[0].x).toFloat()
+            val hy = (pts[3].y - pts[0].y).toFloat()
+            val hgt = hypot(hx, hy)
+            if (len > 1f) return floatArrayOf(dx / len, dy / len, len, hgt)
+        }
+        return floatArrayOf(1f, 0f, rect.width().toFloat(), rect.height().toFloat())
     }
 
     // Ayarları çalışma değerlerine ve çizim katmanına uygula
