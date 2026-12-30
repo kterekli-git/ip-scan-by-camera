@@ -70,6 +70,10 @@ class AppSettings(context: Context) {
         set(v) { p.edit().putInt("knownDotMode", v).apply() }
 
     // ---- Okuma ----
+    var debugText: Boolean
+        get() = p.getBoolean("debugText", false)
+        set(v) { p.edit().putBoolean("debugText", v).apply() }
+
     var pendingShow: Boolean
         get() = p.getBoolean("pendingShow", true)
         set(v) { p.edit().putBoolean("pendingShow", v).apply() }
@@ -282,6 +286,7 @@ object SettingsPanel {
         addHeader("YENİ IP GÖRÜNÜMÜ")
         addSwitch("Çerçeve göster", { s.newShowFrame }, { s.newShowFrame = it })
         addSwitch("Nokta göster", { s.newShowDot }, { s.newShowDot = it })
+        addSwitch("Teşhis: okunan IP metnini her satırın yanında göster", { s.debugText }, { s.debugText = it })
         addSwitch("\"YENİ\" yazısını göster (çerçeve açıkken)", { s.showNewLabel }, { s.showNewLabel = it })
         addRow("Yeni IP çerçeve rengi", { colorName(s.newFrameColor) }, colorNames) {
             s.newFrameColor = AppSettings.COLORS[it].second

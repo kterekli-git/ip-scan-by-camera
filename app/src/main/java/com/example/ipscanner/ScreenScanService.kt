@@ -243,6 +243,7 @@ class ScreenScanService : Service() {
             ov.applySettings(engine.settings)
             val res = engine.process(text, w, h, ScanEngine.SOURCE_SCREEN)
             ov.setData(res.boxes, w, h)
+            syncTapWindows()
             widget?.count = engine.seen.size
         } catch (e: Exception) {
             Log.e(TAG, "handleResult", e)
@@ -282,6 +283,7 @@ class ScreenScanService : Service() {
         wm.addView(ov, lp)
         overlay = ov
         overlayLp = lp
+        ov.checkedLookup = { ip -> engine.checked.contains(ip) }
 
         // Yüzen düğme: dokunulabilir, sürüklenebilir
         val wd = FloatingWidget(this)
@@ -331,6 +333,76 @@ class ScreenScanService : Service() {
         } else {
             virtualDisplay?.setSurface(null)
             overlay?.setData(emptyList(), 1, 1)
+            syncTapWindows()
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Nokta dokunma pencereleri: yalnızca noktanın üzerinde küçük, dokunulabilir pencere.
+    // Çizim katmanı dokunmayı alttaki uygulamaya geçirdiği için noktalar bunlarla işaretlenir.
+    // ------------------------------------------------------------------
+    private val tapViews = ArrayList<View>()
+    private val tapLps = ArrayList<WindowManager.LayoutParams>()
+    private val tapIps = ArrayList<String>()
+
+    private fun clearTapWindows() {
+        for (v in tapViews) {
+            try { wm.removeView(v) } catch (e: Exception) { Log.e(TAG, "tap kaldırılamadı", e) }
+        }
+        tapViews.clear()
+        tapLps.clear()
+        tapIps.clear()
+    }
+
+    private fun syncTapWindows() {
+        val ov = overlay ?: return
+        val targets = if (scanning) ov.dotTargets() else emptyList()
+        val size = dp(46)
+        while (tapViews.size > targets.size) {
+            val v = tapViews.removeAt(tapViews.size - 1)
+            tapLps.removeAt(tapLps.size - 1)
+            tapIps.removeAt(tapIps.size - 1)
+            try { wm.removeView(v) } catch (e: Exception) { Log.e(TAG, "tap kaldırılamadı", e) }
+        }
+        for ((i, t) in targets.withIndex()) {
+            val x = (t.second - size / 2f).toInt()
+            val y = (t.third - size / 2f).toInt()
+            if (i < tapViews.size) {
+                tapIps[i] = t.first
+                val lp = tapLps[i]
+                if (Math.abs(lp.x - x) > 3 || Math.abs(lp.y - y) > 3) {
+                    lp.x = x
+                    lp.y = y
+                    try { wm.updateViewLayout(tapViews[i], lp) } catch (e: Exception) { Log.e(TAG, "tap güncellenemedi", e) }
+                }
+            } else {
+                val v = View(this)
+                val lp = WindowManager.LayoutParams(
+                    size, size, overlayType(),
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                    PixelFormat.TRANSLUCENT
+                )
+                lp.gravity = Gravity.TOP or Gravity.START
+                lp.x = x
+                lp.y = y
+                v.setOnClickListener {
+                    val idx = tapViews.indexOf(v)
+                    if (idx >= 0) {
+                        val now = engine.toggleChecked(tapIps[idx])
+                        if (now != null) overlay?.invalidate()
+                    }
+                }
+                try {
+                    wm.addView(v, lp)
+                    tapViews.add(v)
+                    tapLps.add(lp)
+                    tapIps.add(t.first)
+                } catch (e: Exception) {
+                    Log.e(TAG, "tap eklenemedi", e)
+                }
+            }
         }
     }
 
@@ -338,6 +410,11 @@ class ScreenScanService : Service() {
         running = false
         scanning = false
         main.removeCallbacksAndMessages(null)
+        try {
+            clearTapWindows()
+        } catch (e: Exception) {
+            Log.e(TAG, "tap temizliği", e)
+        }
         try {
             overlay?.let { wm.removeView(it) }
         } catch (e: Exception) {

@@ -26,6 +26,10 @@ class OverlayView(context: Context, attrs: AttributeSet?) : View(context, attrs)
     // Satıra dokunulunca çağrılır (IP kontrol edildi/edilmedi geçişi için)
     var onTap: ((String) -> Unit)? = null
 
+    // Nokta rengi her çizimde bu işlevden okunur; böylece kontrol durumu değişince eski renk kalmaz
+    var checkedLookup: ((String) -> Boolean)? = null
+    private fun isChecked(b: Box): Boolean = checkedLookup?.invoke(b.ip) ?: b.checked
+
     // Ekran taramasında çerçeve metnin biraz dışına çizilir ve dolgu kullanılmaz,
     // böylece çizim bir sonraki okumayı bozmaz
     var screenMode = false
@@ -34,6 +38,7 @@ class OverlayView(context: Context, attrs: AttributeSet?) : View(context, attrs)
     private var imgW = 1
     private var imgH = 1
     private var showLabel = false
+    private var debugText = false
     private var dotPlacement = 0
 
     private val density = resources.displayMetrics.density
@@ -76,6 +81,7 @@ class OverlayView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         dotUnchecked.color = s.dotUncheckedColor
         dotChecked.color = s.dotCheckedColor
         showLabel = s.showNewLabel
+        debugText = s.debugText
         dotPlacement = s.dotPlacement
         invalidate()
     }
@@ -94,7 +100,7 @@ class OverlayView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         return RectF(r.left * s + dx, r.top * s + dy, r.right * s + dx, r.bottom * s + dy)
     }
 
-    private fun drawDot(canvas: Canvas, r: RectF, b: Box, radius: Float, paint: Paint) {
+    private fun dotPos(r: RectF, b: Box): FloatArray {
         val cx0 = (r.left + r.right) / 2f
         val cy0 = (r.top + r.bottom) / 2f
         var cx: Float
@@ -112,6 +118,35 @@ class OverlayView(context: Context, attrs: AttributeSet?) : View(context, attrs)
         }
         cx = cx.coerceIn(22f, width - 22f)
         cy = cy.coerceIn(22f, height - 22f)
+        return floatArrayOf(cx, cy)
+    }
+
+    private fun boxViewRect(b: Box): RectF {
+        var r = toViewRect(b.rect)
+        if (screenMode) {
+            val pad = 6f * density
+            r = RectF(r.left - pad, r.top - pad, r.right + pad, r.bottom + pad)
+        }
+        return r
+    }
+
+    /** Görünen noktaların (IP, x, y) listesi; ekran taramasında dokunma pencereleri için. */
+    fun dotTargets(): List<Triple<String, Float, Float>> {
+        val out = ArrayList<Triple<String, Float, Float>>()
+        for (b in boxes) {
+            if (!b.showDot || b.state == State.PENDING) continue
+            val p = dotPos(boxViewRect(b), b)
+            val dup = out.any { it.first == b.ip && abs(it.second - p[0]) < 24f && abs(it.third - p[1]) < 24f }
+            if (!dup) out.add(Triple(b.ip, p[0], p[1]))
+            if (out.size >= 40) break
+        }
+        return out
+    }
+
+    private fun drawDot(canvas: Canvas, r: RectF, b: Box, radius: Float, paint: Paint) {
+        val p = dotPos(r, b)
+        val cx = p[0]
+        val cy = p[1]
         canvas.drawCircle(cx, cy, radius, paint)
         canvas.drawCircle(cx, cy, radius, dotRing)
     }
@@ -119,11 +154,18 @@ class OverlayView(context: Context, attrs: AttributeSet?) : View(context, attrs)
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         for (b in boxes) {
-            if (!b.showFrame && !b.showDot) continue
+            if (!b.showFrame && !b.showDot && !debugText) continue
             var r = toViewRect(b.rect)
             if (screenMode) {
                 val pad = 6f * density
                 r = RectF(r.left - pad, r.top - pad, r.right + pad, r.bottom + pad)
+            }
+            if (debugText) {
+                val tag = b.ip + (if (isChecked(b)) " ✓" else "") + (if (b.state == State.NEW) " N" else "")
+                val tw = labelText.measureText(tag)
+                val ty = (r.bottom + 40f).coerceAtMost(height - 4f)
+                canvas.drawRect(r.left, ty - 34f, r.left + tw + 12f, ty + 8f, labelBg)
+                canvas.drawText(tag, r.left + 6f, ty, labelText)
             }
             when (b.state) {
                 State.NEW -> {
@@ -132,7 +174,7 @@ class OverlayView(context: Context, attrs: AttributeSet?) : View(context, attrs)
                         canvas.drawRect(r, newStroke)
                     }
                     if (b.showDot) {
-                        drawDot(canvas, r, b, 16f, if (b.checked) dotChecked else dotUnchecked)
+                        drawDot(canvas, r, b, 16f, if (isChecked(b)) dotChecked else dotUnchecked)
                     }
                     if (b.showFrame && showLabel) {
                         val label = "YENİ"
@@ -146,7 +188,7 @@ class OverlayView(context: Context, attrs: AttributeSet?) : View(context, attrs)
                     if (b.showFrame) canvas.drawRect(r, knownStroke)
                     if (b.showDot) {
                         // Kontrol edilmemiş eski IP daha büyük nokta ile dikkat çeker
-                        if (b.checked) drawDot(canvas, r, b, 10f, dotChecked)
+                        if (isChecked(b)) drawDot(canvas, r, b, 10f, dotChecked)
                         else drawDot(canvas, r, b, 14f, dotUnchecked)
                     }
                 }

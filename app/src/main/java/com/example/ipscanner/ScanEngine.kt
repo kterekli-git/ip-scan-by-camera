@@ -338,7 +338,13 @@ class ScanEngine private constructor(context: Context) {
                 matched.add(tr)
             }
         }
-        tracks.removeAll { now - it.lastSeen > holdMs || !seen.contains(it.ip) }
+        if (source == SOURCE_SCREEN) {
+            // Ekran görüntüsü kamera gibi titremez: son karede görülmeyen iz çizilmez.
+            // Böylece ekran/sayfa değişince eski satırların kutuları ardında kalmaz.
+            tracks.removeAll { !matched.contains(it) || !seen.contains(it.ip) }
+        } else {
+            tracks.removeAll { now - it.lastSeen > holdMs || !seen.contains(it.ip) }
+        }
 
         // 4) Çizilecek kutular (ayarlara göre çerçeve ve nokta görünürlüğü)
         val boxes = ArrayList<OverlayView.Box>()
