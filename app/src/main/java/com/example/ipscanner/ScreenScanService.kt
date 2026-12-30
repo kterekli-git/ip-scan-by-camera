@@ -218,31 +218,68 @@ class ScreenScanService : Service() {
         }
         if (busy) return
 
-        val img = reader?.acquireLatestImage() ?: return
-        val bmp = try {
-            imageToBitmap(img)
-        } finally {
-            img.close()
+        // Yeni kare varsa onu al; yoksa (ekran sabitlendiyse) bekleyen son kareyi yeniden değerlendir
+        val img = reader?.acquireLatestImage()
+        val bmp: Bitmap
+        if (img != null) {
+            bmp = try {
+                imageToBitmap(img)
+            } finally {
+                img.close()
+            }
+            heldBmp?.recycle()
+            heldBmp = null
+        } else {
+            bmp = heldBmp ?: return
+            heldBmp = null
         }
+
+        // Ekran hâlâ değişiyorsa (kaydırma, sayfa geçişi) kutular geride kalıp yanıltır:
+        // o karede kutu çizilmez, ekran durulunca çizilir
+        val sig = signature(bmp)
+        val prev = prevSig
+        val moving = prev != null && sigDiff(prev, sig) > 0.10f
+        prevSig = sig
 
         busy = true
         val w = bmp.width
         val h = bmp.height
         recognizer.process(InputImage.fromBitmap(bmp, 0))
-            .addOnSuccessListener { text -> handleResult(text, w, h) }
+            .addOnSuccessListener { text -> handleResult(text, w, h, moving) }
             .addOnCompleteListener {
                 busy = false
-                bmp.recycle()
+                if (moving) heldBmp = bmp else bmp.recycle()
             }
     }
 
-    private fun handleResult(text: Text, w: Int, h: Int) {
+    private var heldBmp: Bitmap? = null
+    private var prevSig: IntArray? = null
+
+    private fun signature(bmp: Bitmap): IntArray {
+        val small = Bitmap.createScaledBitmap(bmp, 24, 48, true)
+        val px = IntArray(24 * 48)
+        small.getPixels(px, 0, 24, 0, 0, 24, 48)
+        if (small !== bmp) small.recycle()
+        return IntArray(px.size) { i ->
+            val c = px[i]
+            (Color.red(c) * 3 + Color.green(c) * 6 + Color.blue(c)) / 10
+        }
+    }
+
+    private fun sigDiff(a: IntArray, b: IntArray): Float {
+        if (a.size != b.size) return 1f
+        var n = 0
+        for (i in a.indices) if (Math.abs(a[i] - b[i]) > 24) n++
+        return n.toFloat() / a.size
+    }
+
+    private fun handleResult(text: Text, w: Int, h: Int, moving: Boolean) {
         val ov = overlay ?: return
         if (!scanning) return
         try {
             ov.applySettings(engine.settings)
             val res = engine.process(text, w, h, ScanEngine.SOURCE_SCREEN)
-            ov.setData(res.boxes, w, h)
+            ov.setData(if (moving) emptyList() else res.boxes, w, h)
             syncTapWindows()
             widget?.count = engine.seen.size
         } catch (e: Exception) {
@@ -333,6 +370,9 @@ class ScreenScanService : Service() {
         } else {
             virtualDisplay?.setSurface(null)
             overlay?.setData(emptyList(), 1, 1)
+            heldBmp?.recycle()
+            heldBmp = null
+            prevSig = null
             syncTapWindows()
         }
     }
@@ -427,6 +467,8 @@ class ScreenScanService : Service() {
         }
         overlay = null
         widget = null
+        heldBmp?.recycle()
+        heldBmp = null
         try {
             virtualDisplay?.release()
             reader?.close()
