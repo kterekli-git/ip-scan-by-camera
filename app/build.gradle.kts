@@ -3,6 +3,9 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+// GitHub Actions sabit imza anahtarını geri yüklediyse bu değişken dolu gelir
+val keystorePath: String? = System.getenv("KEYSTORE_FILE")
+
 android {
     namespace = "com.example.ipscanner"
     compileSdk = 34
@@ -11,8 +14,25 @@ android {
         applicationId = "com.example.ipscanner"
         minSdk = 24
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
+        versionName = "2.0"
+    }
+
+    if (keystorePath != null) {
+        signingConfigs {
+            create("fixed") {
+                storeFile = file(keystorePath!!)
+                storePassword = "ipscanner"
+                keyAlias = "ipscanner"
+                keyPassword = "ipscanner"
+                storeType = "pkcs12"
+            }
+        }
+        buildTypes {
+            getByName("debug") {
+                signingConfig = signingConfigs.getByName("fixed")
+            }
+        }
     }
 
     compileOptions {
